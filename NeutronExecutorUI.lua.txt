@@ -1,0 +1,757 @@
+-- Neutron Executor & Script Hub UI (Inspired by modern dark-purple executor layouts)
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+local THEME = {
+	BgTop = Color3.fromRGB(36, 22, 58),
+	BgBottom = Color3.fromRGB(16, 12, 26),
+	Panel = Color3.fromRGB(34, 24, 54),
+	PanelLight = Color3.fromRGB(48, 35, 76),
+	EditorBg = Color3.fromRGB(27, 19, 44),
+	Accent = Color3.fromRGB(168, 92, 255),
+	AccentBright = Color3.fromRGB(196, 136, 255),
+	Text = Color3.fromRGB(246, 243, 255),
+	Muted = Color3.fromRGB(166, 152, 194),
+	LineNum = Color3.fromRGB(115, 98, 150),
+	Border = Color3.fromRGB(88, 66, 134),
+	StarGold = Color3.fromRGB(255, 214, 102),
+}
+
+local function getUiParent()
+	local ok, core = pcall(function()
+		return CoreGui
+	end)
+	if ok and core then
+		local canUse = pcall(function()
+			local probe = Instance.new("Folder")
+			probe.Parent = core
+			probe:Destroy()
+		end)
+		if canUse then
+			return core
+		end
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function corner(obj, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r)
+	c.Parent = obj
+	return c
+end
+
+local function stroke(obj, color, thick, transp)
+	local s = Instance.new("UIStroke")
+	s.Color = color or THEME.Border
+	s.Thickness = thick or 1
+	s.Transparency = transp or 0.35
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = obj
+	return s
+end
+
+local function addStripePattern(parentFrame)
+	-- Subtle diagonal stripe texture similar to script cards
+	local stripeHolder = Instance.new("Frame")
+	stripeHolder.Name = "Stripes"
+	stripeHolder.Size = UDim2.new(1, 0, 1, 0)
+	stripeHolder.BackgroundTransparency = 1
+	stripeHolder.ZIndex = 1
+	stripeHolder.Parent = parentFrame
+
+	for i = -4, 14 do
+		local bar = Instance.new("Frame")
+		bar.Size = UDim2.new(0, 22, 2.2, 0)
+		bar.Position = UDim2.new(0, i * 44, -0.5, 0)
+		bar.Rotation = 28
+		bar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		bar.BackgroundTransparency = 0.965
+		bar.BorderSizePixel = 0
+		bar.ZIndex = 1
+		bar.Parent = stripeHolder
+	end
+end
+
+local function makeDraggable(handle, target)
+	local dragging = false
+	local dragInput = nil
+	local startPos = target.Position
+	local startMouse = Vector2.zero
+
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			startMouse = input.Position
+			startPos = target.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	handle.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == dragInput then
+			local delta = input.Position - startMouse
+			target.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+local function runLuauString(codeStr)
+	if type(codeStr) ~= "string" or codeStr:match("^%s*$") then
+		return false, "Editor is empty."
+	end
+	local loader = loadstring or load
+	if type(loader) ~= "function" then
+		return false, "loadstring/load not available."
+	end
+	local fn, compErr = loader(codeStr)
+	if type(fn) ~= "function" then
+		return false, tostring(compErr or "Syntax error.")
+	end
+	local ok, execErr = pcall(fn)
+	if not ok then
+		return false, tostring(execErr or "Runtime error.")
+	end
+	return true, "Executed."
+end
+
+-- Clean up old UI instance if re-executed
+local parentGui = getUiParent()
+local existing = parentGui:FindFirstChild("NeutronExecutorUI")
+if existing then
+	existing:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "NeutronExecutorUI"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = parentGui
+
+-- Floating toggle button when hidden
+local togglePill = Instance.new("TextButton")
+togglePill.Name = "OpenButton"
+togglePill.Size = UDim2.new(0, 82, 0, 34)
+togglePill.Position = UDim2.new(0, 16, 0.5, -17)
+togglePill.BackgroundColor3 = THEME.Panel
+togglePill.Text = "> Neutron"
+togglePill.TextColor3 = THEME.Text
+togglePill.TextSize = 13
+togglePill.Font = Enum.Font.GothamBold
+togglePill.Visible = false
+togglePill.Parent = screenGui
+corner(togglePill, 17)
+stroke(togglePill, THEME.Accent, 1.4, 0.1)
+makeDraggable(togglePill, togglePill)
+
+-- Main Window
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainWindow"
+mainFrame.Size = UDim2.new(0.84, 0, 0.78, 0)
+mainFrame.Position = UDim2.new(0.08, 0, 0.11, 0)
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Parent = screenGui
+corner(mainFrame, 24)
+stroke(mainFrame, THEME.Border, 1.2, 0.45)
+
+local sizeConstraint = Instance.new("UISizeConstraint")
+sizeConstraint.MinSize = Vector2.new(540, 310)
+sizeConstraint.MaxSize = Vector2.new(980, 580)
+sizeConstraint.Parent = mainFrame
+
+local bgGrad = Instance.new("UIGradient")
+bgGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, THEME.BgTop),
+	ColorSequenceKeypoint.new(1, THEME.BgBottom),
+})
+bgGrad.Rotation = 135
+bgGrad.Parent = mainFrame
+
+-- Left vertical icon rail
+local leftRail = Instance.new("Frame")
+leftRail.Name = "LeftRail"
+leftRail.Size = UDim2.new(0, 68, 1, 0)
+leftRail.BackgroundTransparency = 1
+leftRail.Parent = mainFrame
+
+local brandLogo = Instance.new("TextLabel")
+brandLogo.Size = UDim2.new(0, 44, 0, 44)
+brandLogo.Position = UDim2.new(0.5, -22, 0, 22)
+brandLogo.BackgroundTransparency = 1
+brandLogo.Text = "N"
+brandLogo.TextColor3 = THEME.Text
+brandLogo.TextSize = 26
+brandLogo.Font = Enum.Font.GothamBlack
+brandLogo.Parent = leftRail
+
+local navGroup = Instance.new("Frame")
+navGroup.Size = UDim2.new(0, 44, 0, 142)
+navGroup.Position = UDim2.new(0.5, -22, 0.5, -71)
+navGroup.BackgroundColor3 = THEME.EditorBg
+navGroup.BackgroundTransparency = 0.35
+navGroup.Parent = leftRail
+corner(navGroup, 22)
+stroke(navGroup, THEME.Border, 1, 0.55)
+
+local function createRailIcon(text, yPos)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0, 36, 0, 36)
+	btn.Position = UDim2.new(0.5, -18, 0, yPos)
+	btn.BackgroundColor3 = THEME.Accent
+	btn.BackgroundTransparency = 1
+	btn.Text = text
+	btn.TextColor3 = THEME.Muted
+	btn.TextSize = 15
+	btn.Font = Enum.Font.GothamBold
+	btn.Parent = navGroup
+	corner(btn, 18)
+	return btn
+end
+
+local homeBtn = createRailIcon("H", 6)
+local editorBtn = createRailIcon("<>", 53)
+local hubBtn = createRailIcon("*", 100)
+
+local exitBtn = Instance.new("TextButton")
+exitBtn.Size = UDim2.new(0, 40, 0, 40)
+exitBtn.Position = UDim2.new(0.5, -20, 1, -62)
+exitBtn.BackgroundColor3 = THEME.EditorBg
+exitBtn.BackgroundTransparency = 0.35
+exitBtn.Text = "->"
+exitBtn.TextColor3 = THEME.Muted
+exitBtn.TextSize = 14
+exitBtn.Font = Enum.Font.GothamBold
+exitBtn.Parent = leftRail
+corner(exitBtn, 20)
+stroke(exitBtn, THEME.Border, 1, 0.55)
+
+exitBtn.MouseButton1Click:Connect(function()
+	mainFrame.Visible = false
+	togglePill.Visible = true
+end)
+
+togglePill.MouseButton1Click:Connect(function()
+	mainFrame.Visible = true
+	togglePill.Visible = false
+end)
+
+-- Right content container
+local rightBody = Instance.new("Frame")
+rightBody.Name = "RightBody"
+rightBody.Size = UDim2.new(1, -82, 1, -28)
+rightBody.Position = UDim2.new(0, 74, 0, 14)
+rightBody.BackgroundTransparency = 1
+rightBody.Parent = mainFrame
+
+-- =====================================================================
+-- VIEW 1: EDITOR VIEW (Default view matching layout 1)
+-- =====================================================================
+local editorView = Instance.new("Frame")
+editorView.Name = "EditorView"
+editorView.Size = UDim2.new(1, 0, 1, 0)
+editorView.BackgroundTransparency = 1
+editorView.Visible = true
+editorView.Parent = rightBody
+
+-- Top header bar
+local topHeader = Instance.new("Frame")
+topHeader.Size = UDim2.new(1, 0, 0, 62)
+topHeader.BackgroundTransparency = 1
+topHeader.Parent = editorView
+makeDraggable(topHeader, mainFrame)
+
+local activeFileTitle = Instance.new("TextLabel")
+activeFileTitle.Size = UDim2.new(0.55, 0, 0, 28)
+activeFileTitle.Position = UDim2.new(0, 6, 0, 4)
+activeFileTitle.BackgroundTransparency = 1
+activeFileTitle.Text = "Untitled1.lua"
+activeFileTitle.TextColor3 = THEME.Text
+activeFileTitle.TextSize = 22
+activeFileTitle.Font = Enum.Font.GothamBold
+activeFileTitle.TextXAlignment = Enum.TextXAlignment.Left
+activeFileTitle.Parent = topHeader
+
+local activeFileSub = Instance.new("TextLabel")
+activeFileSub.Size = UDim2.new(0.55, 0, 0, 20)
+activeFileSub.Position = UDim2.new(0, 8, 0, 32)
+activeFileSub.BackgroundTransparency = 1
+activeFileSub.Text = "A lua File."
+activeFileSub.TextColor3 = THEME.Muted
+activeFileSub.TextSize = 13
+activeFileSub.Font = Enum.Font.Gotham
+activeFileSub.TextXAlignment = Enum.TextXAlignment.Left
+activeFileSub.Parent = topHeader
+
+-- Right top action buttons: Console icon, Clear/New icon, and Run pill
+local runPill = Instance.new("TextButton")
+runPill.Name = "RunButton"
+runPill.Size = UDim2.new(0, 108, 0, 42)
+runPill.Position = UDim2.new(1, -112, 0, 10)
+runPill.BackgroundColor3 = THEME.PanelLight
+runPill.Text = ">  Run"
+runPill.TextColor3 = THEME.Text
+runPill.TextSize = 15
+runPill.Font = Enum.Font.GothamBold
+runPill.Parent = topHeader
+corner(runPill, 21)
+stroke(runPill, THEME.Accent, 1.2, 0.25)
+
+local clearBtn = Instance.new("TextButton")
+clearBtn.Name = "ClearButton"
+clearBtn.Size = UDim2.new(0, 42, 0, 42)
+clearBtn.Position = UDim2.new(1, -162, 0, 10)
+clearBtn.BackgroundColor3 = THEME.Panel
+runPill.TextColor3 = THEME.Text
+clearBtn.Text = "C"
+clearBtn.TextColor3 = THEME.Muted
+clearBtn.TextSize = 14
+clearBtn.Font = Enum.Font.GothamBold
+clearBtn.Parent = topHeader
+corner(clearBtn, 21)
+stroke(clearBtn, THEME.Border, 1, 0.4)
+
+local consoleBtn = Instance.new("TextButton")
+consoleBtn.Name = "ConsoleButton"
+consoleBtn.Size = UDim2.new(0, 42, 0, 42)
+consoleBtn.Position = UDim2.new(1, -212, 0, 10)
+consoleBtn.BackgroundColor3 = THEME.Panel
+consoleBtn.Text = ">_"
+consoleBtn.TextColor3 = THEME.Muted
+consoleBtn.TextSize = 13
+consoleBtn.Font = Enum.Font.Code
+consoleBtn.Parent = topHeader
+corner(consoleBtn, 21)
+stroke(consoleBtn, THEME.Border, 1, 0.4)
+
+-- Lower workspace area (File sidebar on left + Code editor on right)
+local workArea = Instance.new("Frame")
+workArea.Size = UDim2.new(1, 0, 1, -72)
+workArea.Position = UDim2.new(0, 0, 0, 72)
+workArea.BackgroundTransparency = 1
+workArea.Parent = editorView
+
+local fileSidebar = Instance.new("Frame")
+fileSidebar.Size = UDim2.new(0.32, 0, 1, 0)
+fileSidebar.BackgroundColor3 = THEME.Panel
+fileSidebar.BackgroundTransparency = 0.25
+fileSidebar.Parent = workArea
+corner(fileSidebar, 20)
+stroke(fileSidebar, THEME.Border, 1, 0.45)
+
+local scriptsData = {
+	{
+		Name = "Untitled1.lua",
+		Code = [[print("Hello from Untitled1.lua")]]
+	},
+	{
+		Name = "SpeedBoost.lua",
+		Code = [[local lp = game:GetService("Players").LocalPlayer
+local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+if hum then hum.WalkSpeed = 48 end]]
+	},
+	{
+		Name = "JumpBoost.lua",
+		Code = [[local lp = game:GetService("Players").LocalPlayer
+local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+if hum then
+	hum.UseJumpPower = true
+	hum.JumpPower = 110
+end]]
+	}
+}
+
+local selectedIndex = 1
+local fileButtons = {}
+
+-- Code editor panel (right side of workspace)
+local editorCard = Instance.new("Frame")
+editorCard.Size = UDim2.new(0.66, 0, 1, 0)
+editorCard.Position = UDim2.new(0.34, 0, 0, 0)
+editorCard.BackgroundColor3 = THEME.EditorBg
+editorCard.BackgroundTransparency = 0.25
+editorCard.Parent = workArea
+corner(editorCard, 20)
+stroke(editorCard, THEME.Border, 1, 0.45)
+
+local lineNums = Instance.new("TextLabel")
+lineNums.Size = UDim2.new(0, 34, 1, -24)
+lineNums.Position = UDim2.new(0, 10, 0, 14)
+lineNums.BackgroundTransparency = 1
+lineNums.Text = "1"
+lineNums.TextColor3 = THEME.LineNum
+lineNums.TextSize = 14
+lineNums.Font = Enum.Font.Code
+lineNums.TextYAlignment = Enum.TextYAlignment.Top
+lineNums.TextXAlignment = Enum.TextXAlignment.Right
+lineNums.Parent = editorCard
+
+local codeInput = Instance.new("TextBox")
+codeInput.Name = "CodeBox"
+codeInput.Size = UDim2.new(1, -58, 1, -24)
+codeInput.Position = UDim2.new(0, 50, 0, 14)
+codeInput.BackgroundTransparency = 1
+codeInput.Text = scriptsData[1].Code
+codeInput.PlaceholderText = "Write Luau code here..."
+codeInput.TextColor3 = THEME.Text
+codeInput.PlaceholderColor3 = THEME.Muted
+codeInput.TextSize = 14
+codeInput.Font = Enum.Font.Code
+codeInput.MultiLine = true
+codeInput.ClearTextOnFocus = false
+codeInput.TextWrapped = true
+codeInput.TextXAlignment = Enum.TextXAlignment.Left
+codeInput.TextYAlignment = Enum.TextYAlignment.Top
+codeInput.Parent = editorCard
+
+local function refreshLineNumbers()
+	local text = codeInput.Text or ""
+	local count = 1
+	for _ in text:gmatch("\n") do
+		count += 1
+	end
+	local lines = {}
+	for i = 1, count do
+		lines[i] = tostring(i)
+	end
+	lineNums.Text = table.concat(lines, "\n")
+end
+
+codeInput:GetPropertyChangedSignal("Text"):Connect(function()
+	refreshLineNumbers()
+	if scriptsData[selectedIndex] then
+		scriptsData[selectedIndex].Code = codeInput.Text
+	end
+end)
+
+local function selectFile(idx)
+	selectedIndex = idx
+	local item = scriptsData[idx]
+	if item then
+		activeFileTitle.Text = item.Name
+		codeInput.Text = item.Code
+		refreshLineNumbers()
+	end
+	for i, b in ipairs(fileButtons) do
+		if i == idx then
+			b.BackgroundColor3 = THEME.PanelLight
+			b.BackgroundTransparency = 0.15
+			b.TextColor3 = THEME.Text
+		else
+			b.BackgroundTransparency = 1
+			b.TextColor3 = THEME.Muted
+		end
+	end
+end
+
+for idx, entry in ipairs(scriptsData) do
+	local fBtn = Instance.new("TextButton")
+	fBtn.Size = UDim2.new(1, -24, 0, 42)
+	fBtn.Position = UDim2.new(0, 12, 0, 14 + (idx - 1) * 48)
+	fBtn.BackgroundColor3 = THEME.PanelLight
+	fBtn.Text = "[ ]  " .. entry.Name
+	fBtn.TextColor3 = THEME.Muted
+	fBtn.TextSize = 13
+	fBtn.Font = Enum.Font.GothamMedium
+	fBtn.TextXAlignment = Enum.TextXAlignment.Left
+	fBtn.Parent = fileSidebar
+	corner(fBtn, 12)
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, 12)
+	pad.Parent = fBtn
+
+	fBtn.MouseButton1Click:Connect(function()
+		selectFile(idx)
+	end)
+	fileButtons[idx] = fBtn
+end
+
+-- Bottom Files pill inside file sidebar
+local filesPill = Instance.new("TextButton")
+filesPill.Size = UDim2.new(0, 96, 0, 36)
+filesPill.Position = UDim2.new(0, 14, 1, -50)
+filesPill.BackgroundColor3 = THEME.Accent
+filesPill.Text = "Files"
+filesPill.TextColor3 = THEME.Text
+filesPill.TextSize = 13
+filesPill.Font = Enum.Font.GothamBold
+filesPill.Parent = fileSidebar
+corner(filesPill, 18)
+
+filesPill.MouseButton1Click:Connect(function()
+	local nextIdx = (selectedIndex % #scriptsData) + 1
+	selectFile(nextIdx)
+end)
+
+clearBtn.MouseButton1Click:Connect(function()
+	codeInput.Text = ""
+	refreshLineNumbers()
+end)
+
+consoleBtn.MouseButton1Click:Connect(function()
+	print("[Neutron Executor] Active script:", activeFileTitle.Text)
+end)
+
+runPill.MouseButton1Click:Connect(function()
+	task.spawn(function()
+		local originalText = runPill.Text
+		runPill.Text = "... Run"
+		local ok, msg = runLuauString(codeInput.Text)
+		if not ok then
+			warn("[Neutron Run Error]: " .. tostring(msg))
+		end
+		task.wait(0.25)
+		runPill.Text = originalText
+	end)
+end)
+
+-- =====================================================================
+-- VIEW 2: SCRIPT HUB VIEW (Matching layout 2 search + script cards)
+-- =====================================================================
+local hubView = Instance.new("Frame")
+hubView.Name = "HubView"
+hubView.Size = UDim2.new(1, 0, 1, 0)
+hubView.BackgroundTransparency = 1
+hubView.Visible = false
+hubView.Parent = rightBody
+
+local searchBar = Instance.new("TextBox")
+searchBar.Size = UDim2.new(1, -270, 0, 44)
+searchBar.Position = UDim2.new(0, 4, 0, 6)
+searchBar.BackgroundColor3 = THEME.Panel
+searchBar.BackgroundTransparency = 0.3
+searchBar.Text = ""
+searchBar.PlaceholderText = "Type to search..."
+searchBar.TextColor3 = THEME.Text
+searchBar.PlaceholderColor3 = THEME.Muted
+searchBar.TextSize = 14
+searchBar.Font = Enum.Font.Gotham
+searchBar.ClearTextOnFocus = false
+searchBar.TextXAlignment = Enum.TextXAlignment.Left
+searchBar.Parent = hubView
+corner(searchBar, 22)
+stroke(searchBar, THEME.Border, 1, 0.4)
+
+local searchPad = Instance.new("UIPadding")
+searchPad.PaddingLeft = UDim.new(0, 18)
+searchPad.PaddingRight = UDim.new(0, 14)
+searchPad.Parent = searchBar
+
+local hubRunAllBtn = Instance.new("TextButton")
+hubRunAllBtn.Size = UDim2.new(0, 96, 0, 42)
+hubRunAllBtn.Position = UDim2.new(1, -100, 0, 7)
+hubRunAllBtn.BackgroundColor3 = THEME.Accent
+hubRunAllBtn.Text = ">  Run"
+hubRunAllBtn.TextColor3 = THEME.Text
+hubRunAllBtn.TextSize = 14
+hubRunAllBtn.Font = Enum.Font.GothamBold
+hubRunAllBtn.Parent = hubView
+corner(hubRunAllBtn, 21)
+
+local cardsGrid = Instance.new("ScrollingFrame")
+cardsGrid.Size = UDim2.new(1, 0, 1, -64)
+cardsGrid.Position = UDim2.new(0, 0, 0, 64)
+cardsGrid.BackgroundTransparency = 1
+cardsGrid.BorderSizePixel = 0
+cardsGrid.ScrollBarThickness = 4
+cardsGrid.CanvasSize = UDim2.new(0, 0, 0, 0)
+cardsGrid.AutomaticCanvasSize = Enum.AutomaticSize.Y
+cardsGrid.Parent = hubView
+
+local gridLayout = Instance.new("UIGridLayout")
+gridLayout.CellSize = UDim2.new(0.315, 0, 0, 126)
+gridLayout.CellPadding = UDim2.new(0.025, 0, 0, 14)
+gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+gridLayout.Parent = cardsGrid
+
+local hubCards = {
+	{
+		Title = "Infinite Yield",
+		Desc = "Universal",
+		Code = [[print("Infinite Yield action triggered")]]
+	},
+	{
+		Title = "WalkSpeed 60",
+		Desc = "Player Movement",
+		Code = [[local lp = game:GetService("Players").LocalPlayer
+local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+if hum then hum.WalkSpeed = 60 end]]
+	},
+	{
+		Title = "JumpPower 120",
+		Desc = "Player Movement",
+		Code = [[local lp = game:GetService("Players").LocalPlayer
+local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+if hum then
+	hum.UseJumpPower = true
+	hum.JumpPower = 120
+end]]
+	},
+	{
+		Title = "Low Gravity",
+		Desc = "Workspace",
+		Code = [[game:GetService("Workspace").Gravity = 65]]
+	},
+	{
+		Title = "Reset Gravity",
+		Desc = "Workspace",
+		Code = [[game:GetService("Workspace").Gravity = 196.2]]
+	},
+	{
+		Title = "Server Info",
+		Desc = "Utility",
+		Code = [[print("Players in server:", #game:GetService("Players"):GetPlayers())]]
+	}
+}
+
+local selectedHubCode = hubCards[1].Code
+
+for _, item in ipairs(hubCards) do
+	local card = Instance.new("TextButton")
+	card.Name = item.Title
+	card.BackgroundColor3 = THEME.Panel
+	card.BackgroundTransparency = 0.25
+	card.Text = ""
+	card.AutoButtonColor = false
+	card.ClipsDescendants = true
+	card.Parent = cardsGrid
+	corner(card, 18)
+	stroke(card, THEME.Border, 1, 0.45)
+	addStripePattern(card)
+
+	local tLbl = Instance.new("TextLabel")
+	tLbl.Size = UDim2.new(1, -44, 0, 26)
+	tLbl.Position = UDim2.new(0, 16, 0, 16)
+	tLbl.BackgroundTransparency = 1
+	tLbl.Text = item.Title
+	tLbl.TextColor3 = THEME.Text
+	tLbl.TextSize = 17
+	tLbl.Font = Enum.Font.GothamBold
+	tLbl.TextXAlignment = Enum.TextXAlignment.Left
+	tLbl.ZIndex = 2
+	tLbl.Parent = card
+
+	local dLbl = Instance.new("TextLabel")
+	dLbl.Size = UDim2.new(1, -32, 0, 20)
+	dLbl.Position = UDim2.new(0, 16, 0, 42)
+	dLbl.BackgroundTransparency = 1
+	dLbl.Text = item.Desc
+	dLbl.TextColor3 = THEME.Muted
+	dLbl.TextSize = 13
+	dLbl.Font = Enum.Font.Gotham
+	dLbl.TextXAlignment = Enum.TextXAlignment.Left
+	dLbl.ZIndex = 2
+	dLbl.Parent = card
+
+	local starBtn = Instance.new("TextButton")
+	starBtn.Size = UDim2.new(0, 28, 0, 28)
+	starBtn.Position = UDim2.new(1, -38, 0, 14)
+	starBtn.BackgroundTransparency = 1
+	starBtn.Text = "*"
+	starBtn.TextColor3 = THEME.StarGold
+	starBtn.TextSize = 20
+	starBtn.Font = Enum.Font.GothamBold
+	starBtn.ZIndex = 3
+	starBtn.Parent = card
+
+	card.MouseButton1Click:Connect(function()
+		selectedHubCode = item.Code
+		task.spawn(function()
+			local ok, msg = runLuauString(item.Code)
+			if not ok then
+				warn("[Neutron Card Error]: " .. tostring(msg))
+			end
+		end)
+	end)
+
+	starBtn.MouseButton1Click:Connect(function()
+		selectedHubCode = item.Code
+		codeInput.Text = item.Code
+		refreshLineNumbers()
+		editorView.Visible = true
+		hubView.Visible = false
+	end)
+end
+
+searchBar:GetPropertyChangedSignal("Text"):Connect(function()
+	local q = string.lower(searchBar.Text or "")
+	for _, child in ipairs(cardsGrid:GetChildren()) do
+		if child:IsA("TextButton") then
+			if q == "" or string.find(string.lower(child.Name), q, 1, true) then
+				child.Visible = true
+			else
+				child.Visible = false
+			end
+		end
+	end
+end)
+
+hubRunAllBtn.MouseButton1Click:Connect(function()
+	task.spawn(function()
+		local ok, msg = runLuauString(selectedHubCode)
+		if not ok then
+			warn("[Neutron Hub Run Error]: " .. tostring(msg))
+		end
+	end)
+end)
+
+local function setActiveTab(tabName)
+	homeBtn.BackgroundTransparency = 1
+	editorBtn.BackgroundTransparency = 1
+	hubBtn.BackgroundTransparency = 1
+	homeBtn.TextColor3 = THEME.Muted
+	editorBtn.TextColor3 = THEME.Muted
+	hubBtn.TextColor3 = THEME.Muted
+
+	editorView.Visible = false
+	hubView.Visible = false
+
+	if tabName == "editor" then
+		editorBtn.BackgroundTransparency = 0
+		editorBtn.TextColor3 = THEME.Text
+		editorView.Visible = true
+	elseif tabName == "hub" then
+		hubBtn.BackgroundTransparency = 0
+		hubBtn.TextColor3 = THEME.Text
+		hubView.Visible = true
+	else
+		homeBtn.BackgroundTransparency = 0
+		homeBtn.TextColor3 = THEME.Text
+		editorView.Visible = true
+	end
+end
+
+homeBtn.MouseButton1Click:Connect(function()
+	setActiveTab("home")
+end)
+editorBtn.MouseButton1Click:Connect(function()
+	setActiveTab("editor")
+end)
+hubBtn.MouseButton1Click:Connect(function()
+	setActiveTab("hub")
+end)
+
+selectFile(1)
+setActiveTab("editor")
